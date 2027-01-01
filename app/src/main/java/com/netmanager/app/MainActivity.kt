@@ -399,7 +399,7 @@ class MainActivity : AppCompatActivity() {
                 val key = if (device.mac.contains(":")) device.mac else device.ip
                 AppPrefs.saveDeviceNickname(this, key, newNick)
                 allDevices = allDevices.map { d ->
-                    if (d.ip == device.ip) d.copy(customNickname = newNick.ifBlank { null }) else d
+                    if (d.ip == device.ip) d.copy(customNickname = if (newNick.isBlank()) null else newNick) else d
                 }
                 filterAndRenderDevices()
             }
