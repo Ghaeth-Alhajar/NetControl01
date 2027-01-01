@@ -1,0 +1,108 @@
+name: Build Android Rust APK v2
+
+on:
+  push:
+    branches: [ "main", "master" ]
+  pull_request:
+    branches: [ "main", "master" ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Verify and Normalize Project Structure
+        run: |
+          if [ ! -f "settings.gradle.kts" ]; then
+            FOUND=$(find . -maxdepth 3 -name "settings.gradle.kts" | head -n 1)
+            if [ -n "$FOUND" ]; then
+              SUBDIR=$(dirname "$FOUND")
+              echo "Moving project files from $SUBDIR to root..."
+              rsync -a --exclude='.git' --exclude='.github' "$SUBDIR"/ ./
+            else
+              echo "ERROR: settings.gradle.kts not found! Upload app/ and rust_core/ to root."
+              ls -la
+              exit 1
+            fi
+          fi
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v5
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Configure Preinstalled Android SDK and NDK
+        run: |
+          set +o pipefail
+          SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          if [ ! -d "$SDK_DIR" ]; then
+            mkdir -p "$SDK_DIR/cmdline-tools"
+            curl -fsSL https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip -o /tmp/cmdtools.zip
+            unzip -q /tmp/cmdtools.zip -d "$SDK_DIR/cmdline-tools"
+            mv "$SDK_DIR/cmdline-tools/cmdline-tools" "$SDK_DIR/cmdline-tools/latest"
+          fi
+          SDKMGR=$(PATH="$SDK_DIR/cmdline-tools/latest/bin:$SDK_DIR/tools/bin:$PATH" command -v sdkmanager)
+          yes | "$SDKMGR" --sdk_root="$SDK_DIR" --licenses > /dev/null 2>&1 || true
+          "$SDKMGR" --sdk_root="$SDK_DIR" "platforms;android-34" "build-tools;34.0.0"
+
+          NDK_DIR=$(ls -1d "$SDK_DIR"/ndk/* 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -z "$NDK_DIR" ]; then
+            "$SDKMGR" --sdk_root="$SDK_DIR" "ndk;26.3.11579264"
+            NDK_DIR="$SDK_DIR/ndk/26.3.11579264"
+          fi
+
+          echo "ANDROID_HOME=$SDK_DIR" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_DIR" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=$NDK_DIR" >> "$GITHUB_ENV"
+
+      - name: Cache Cargo Registry and Target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            rust_core/target/
+          key: ${{ runner.os }}-rust-ndk-v2-${{ hashFiles('rust_core/Cargo.toml') }}
+
+      - name: Setup Rust Android Targets and cargo-ndk
+        run: |
+          if ! command -v rustup >/dev/null 2>&1; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+            export PATH="$HOME/.cargo/bin:$PATH"
+          fi
+          rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
+          mkdir -p ~/.cargo/bin
+          curl -fsSL https://github.com/bbqsrc/cargo-ndk/releases/download/v3.5.4/cargo-ndk-x86_64-unknown-linux-musl.tar.gz \
+            | tar -xz -C ~/.cargo/bin || cargo install cargo-ndk --locked
+
+      - name: Compile Rust Core (.so) into Android jniLibs
+        run: |
+          cd rust_core
+          cargo ndk \
+            -t arm64-v8a \
+            -t armeabi-v7a \
+            -t x86_64 \
+            -o ../app/src/main/jniLibs \
+            build --release
+
+      - name: Build Signed Release APK with Gradle 8.9
+        run: |
+          curl -fsSL https://services.gradle.org/distributions/gradle-8.9-bin.zip -o /tmp/gradle.zip
+          unzip -q /tmp/gradle.zip -d /tmp
+          /tmp/gradle-8.9/bin/gradle assembleDebug assembleRelease --no-daemon
+
+      - name: Upload Signed Release APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: RustNetManager-v2-Release-APK
+          path: app/build/outputs/apk/release/app-release.apk
