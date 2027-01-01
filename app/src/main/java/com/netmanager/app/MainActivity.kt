@@ -399,7 +399,7 @@ class MainActivity : AppCompatActivity() {
                 val key = if (device.mac.contains(":")) device.mac else device.ip
                 AppPrefs.saveDeviceNickname(this, key, newNick)
                 allDevices = allDevices.map { d ->
-                    if (d.ip == device.ip) d.copy(customNickname = if (newNick.isBlank()) null else newNick) else d
+                    if (d.ip == device.ip) d.copy(customNickname = newNick.takeIf { it.isNotBlank() }) else d
                 }
                 filterAndRenderDevices()
             }
@@ -556,9 +556,7 @@ class MainActivity : AppCompatActivity() {
 
         AlertDialog.Builder(this)
             .setTitle(actionTitle)
-            .setMessage("$reason
-
-تم نسخ عنوان الجهاز ($copyTarget) إلى الحافظة تلقائياً. هل تريد فتح لوحة الراوتر الذكية الآن مع تعبئة بيانات الدخول؟")
+            .setMessage("$reason\n\nتم نسخ عنوان الجهاز ($copyTarget) إلى الحافظة تلقائياً. هل تريد فتح لوحة الراوتر الذكية الآن مع تعبئة بيانات الدخول؟")
             .setPositiveButton("فتح لوحة الراوتر الذكية") { _, _ ->
                 openSmartRouterWebActivity(
                     hint = "الجهاز المستهدف: ${device.displayName()} | IP: ${device.ip} (تم النسخ للحافظة - الصقه في قسم MAC Filter أو Bandwidth Control)"
